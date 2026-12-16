@@ -93,12 +93,24 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
   <label for="repo">Репозиторий (необязательно)</label>
   <input type="text" id="repo" placeholder="имя/репозиторий" autocapitalize="off">
 
-<label for="lang">Язык речи</label>
+  <label for="lang">Язык речи</label>
   <select id="lang">
     <option value="ru-RU">Русский</option>
     <option value="en-US">English</option>
     <option value="uk-UA">Українська</option>
   </select>
+
+  <label for="stt">Как распознавать речь</label>
+  <select id="stt">
+    <option value="browser">Встроенное в браузер</option>
+    <option value="dashscope">DashScope (запись и ключ)</option>
+    <option value="auto">Авто: браузер, при сбое DashScope</option>
+  </select>
+  <small>Если браузер не слышит, выбери DashScope: приложение запишет голос и распознает его через API.</small>
+
+  <label for="dkey">Ключ DashScope</label>
+  <input type="password" id="dkey" autocomplete="off">
+  <small>Нужен только для DashScope. Ключ с dashscope.console.aliyun.com, хранится в этом браузере.</small>
 
   <div class="row"><input type="checkbox" id="loop"><label for="loop" style="margin:0;font-weight:400">После ответа сразу слушать снова</label></div>
 
@@ -113,7 +125,7 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
 
 <script>
 (function(){
-  var DEFAULTS = {url:"https://app.all-hands.dev",key:"",repo:"",lang:"ru-RU",loop:false};
+  var DEFAULTS = {url:"https://app.all-hands.dev",key:"",repo:"",lang:"ru-RU",loop:false,stt:"browser",dkey:""};
   var cfg = load();
   var $ = function(id){return document.getElementById(id)};
   var log=$("log"), mic=$("mic"), statusEl=$("status"), dlg=$("dlg");
@@ -127,8 +139,11 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
   function store(){ try{ localStorage.setItem("ohv",JSON.stringify(cfg)); }catch(e){} }
 
   function setState(s,text){
-    state=s; mic.className = s==="listening"?"listening":s==="busy"?"busy":s==="speaking"?"speaking":"";
-    mic.textContent = s==="listening"?"Слушаю":s==="busy"?"Жду…":s==="speaking"?"Стоп":"Говорить";
+    state=s;
+    var cls={listening:"listening",recording:"listening",busy:"busy",speaking:"speaking"};
+    var label={listening:"Слушаю",recording:"Стоп",busy:"Жду…",speaking:"Стоп"};
+    mic.className = cls[s]||"";
+    mic.textContent = label[s]||"Говорить";
     statusEl.textContent = text||"";
   }
   function add(cls,text){
@@ -153,11 +168,17 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
   };
   function errText(code){ return ERRS[code] || ("ошибка распознавания: "+code); }
 
-  if(!SR){ error("Этот браузер не умеет распознавать речь. Открой страницу в Chrome (Android) или Safari (iPhone). Если ссылка открылась внутри мессенджера — нажми «Открыть в браузере»."); mic.disabled=true; }
+  if(!SR && !window.MediaRecorder){
+    error("Этот браузер не умеет ни распознавать, ни записывать речь. Открой страницу в Chrome (Android) или Safari (iPhone). Если ссылка открылась внутри мессенджера — нажми «Открыть в браузере».");
+    mic.disabled=true;
+  } else if(!SR){
+    error("Этот браузер не умеет распознавать речь сам. В настройках выбери «DashScope» — приложение запишет голос и распознает его через API.");
+  }
 
   function startListening(){
     if(!cfg.key){ openSettings(); error("Сначала впиши API-ключ OpenHands в настройках."); return; }
     window.speechSynthesis && speechSynthesis.cancel();
+    if(cfg.stt==="dashscope" || (cfg.stt==="auto" && !SR)){ startRecording(); return; }
     rec = new SR(); rec.lang=cfg.lang; rec.interimResults=true; rec.continuous=false;
     finalText=""; liveEl=null;
     rec.onstart=function(){ setState("listening","Говори, я слушаю"); };
@@ -171,8 +192,12 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
       if(shown){ if(!liveEl) liveEl=add("me live",shown); else liveEl.textContent=shown; log.scrollTop=log.scrollHeight; }
     };
     rec.onerror=function(ev){
-      if(ev.error!=="aborted" && ev.error!=="no-speech") error("Не получилось: "+errText(ev.error)+" ("+ev.error+")");
       if(liveEl){ liveEl.remove(); liveEl=null; }
+      if(cfg.stt==="auto" && cfg.dkey && (ev.error==="network" || ev.error==="service-not-allowed")){
+        error("Встроенное распознавание не ответило, записываю голос и отправляю в DashScope.");
+        startRecording(); return;
+      }
+      if(ev.error!=="aborted" && ev.error!=="no-speech") error("Не получилось: "+errText(ev.error)+" ("+ev.error+")");
       setState("idle","");
     };
     rec.onend=function(){
@@ -271,15 +296,99 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     speechSynthesis.cancel(); speechSynthesis.speak(u);
   }
 
+  var mediaRec=null, recChunks=[], recTimer=null, micStream=null;
+
+  function pickMime(){
+    if(!window.MediaRecorder) return "";
+    var list=["audio/webm;codecs=opus","audio/webm","audio/mp4","audio/ogg;codecs=opus"];
+    for(var i=0;i<list.length;i++){
+      if(!MediaRecorder.isTypeSupported || MediaRecorder.isTypeSupported(list[i])) return list[i];
+    }
+    return "";
+  }
+
+  function stopStream(){ if(micStream){ micStream.getTracks().forEach(function(t){t.stop()}); micStream=null; } }
+
+  function startRecording(){
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){ error("Браузер не даёт доступ к микрофону."); return; }
+    var mime=pickMime();
+    if(!mime){ error("Этот браузер не умеет записывать звук."); return; }
+    navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
+      micStream=stream; recChunks=[];
+      mediaRec=new MediaRecorder(stream,{mimeType:mime});
+      mediaRec.ondataavailable=function(e){ if(e.data && e.data.size) recChunks.push(e.data); };
+      mediaRec.onstop=function(){
+        stopStream();
+        var blob=new Blob(recChunks,{type:mime.split(";")[0]});
+        if(blob.size<1500){ setState("idle","Запись пустая. Нажми и повтори."); return; }
+        transcribeAndSend(blob);
+      };
+      mediaRec.start();
+      setState("recording","Записываю. Нажми «Стоп», когда закончишь.");
+      recTimer=setTimeout(function(){ if(state==="recording") stopRecording(); },60000);
+    }).catch(function(e){
+      error("Нет доступа к микрофону: "+((e&&e.name)||e));
+      setState("idle","");
+    });
+  }
+
+  function stopRecording(){
+    clearTimeout(recTimer);
+    if(mediaRec && mediaRec.state!=="inactive") mediaRec.stop();
+  }
+
+  function blobToBase64(blob){
+    return new Promise(function(resolve,reject){
+      var fr=new FileReader();
+      fr.onload=function(){ var s=String(fr.result); resolve(s.slice(s.indexOf(",")+1)); };
+      fr.onerror=reject;
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  async function asrText(blob){
+    if(!cfg.dkey) throw new Error("Впиши ключ DashScope в настройках.");
+    var b64=await blobToBase64(blob);
+    var res=await fetch("https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions",{
+      method:"POST",
+      headers:{"Authorization":"Bearer "+cfg.dkey,"Content-Type":"application/json"},
+      body:JSON.stringify({
+        model:"qwen3-asr-flash",
+        messages:[{role:"user",content:[{type:"input_audio",input_audio:{data:"data:"+blob.type+";base64,"+b64}}]}],
+        stream:false
+      })
+    });
+    var raw=await res.text();
+    if(!res.ok) throw new Error("Распознавание ответило "+res.status+(raw?": "+raw.slice(0,160):""));
+    var d=JSON.parse(raw);
+    var t=((d.choices&&d.choices[0]&&d.choices[0].message&&d.choices[0].message.content)||"").trim();
+    if(!t) throw new Error("Речь не разобрал. Попробуй ещё раз, ближе к микрофону.");
+    return t;
+  }
+
+  async function transcribeAndSend(blob){
+    try{
+      setState("busy","Распознаю речь…");
+      var text=await asrText(blob);
+      add("me",text);
+      send(text);
+    }catch(e){
+      error(String((e&&e.message)||e));
+      setState("idle","");
+    }
+  }
+
   mic.addEventListener("click",function(){
     if(state==="idle") startListening();
     else if(state==="listening"){ rec&&rec.stop(); }
+    else if(state==="recording"){ stopRecording(); }
     else if(state==="speaking"){ speechSynthesis.cancel(); setState("idle",""); }
   });
 
   function openSettings(){
     $("url").value=cfg.url; $("key").value=cfg.key; $("repo").value=cfg.repo;
     $("lang").value=cfg.lang; $("loop").checked=cfg.loop;
+    $("stt").value=cfg.stt; $("dkey").value=cfg.dkey;
     if(!dlg.open) dlg.showModal();
   }
   function diag(line){ var d=$("diag"); d.textContent += (d.textContent?"\n":"")+line; }
@@ -297,8 +406,29 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
       diag("Микрофон: доступен");
     }).catch(function(e){ diag("Микрофон: отказ ("+(e&&e.name||e)+")"); });
 
+    if($("stt").value==="dashscope" || ($("stt").value==="auto" && !SR)){
+      if(!window.MediaRecorder || !md){ diag("Запись: браузер не умеет"); return; }
+      var mime=pickMime();
+      if(!mime){ diag("Запись: формат не поддерживается"); return; }
+      diag("Режим: DashScope. Записываю 4 секунды — скажи что-нибудь…");
+      md.getUserMedia({audio:true}).then(function(stream){
+        var parts=[], r=new MediaRecorder(stream,{mimeType:mime});
+        r.ondataavailable=function(e){ if(e.data && e.data.size) parts.push(e.data); };
+        r.onstop=function(){
+          stream.getTracks().forEach(function(t){t.stop()});
+          var blob=new Blob(parts,{type:mime.split(";")[0]});
+          diag("Записано "+Math.round(blob.size/1024)+" КБ, отправляю в DashScope…");
+          asrText(blob).then(function(t){ diag("DashScope услышал «"+t+"»"); })
+                       .catch(function(e){ diag("DashScope: "+((e&&e.message)||e)); });
+        };
+        r.start();
+        setTimeout(function(){ if(r.state!=="inactive") r.stop(); },4000);
+      }).catch(function(e){ diag("Микрофон: отказ ("+(e&&e.name||e)+")"); });
+      return;
+    }
+
     if(!SR){ diag("Распознавание: в этом браузере недоступно"); return; }
-    diag("Слушаю 4 секунды — скажи что-нибудь…");
+    diag("Режим: встроенный. Слушаю 4 секунды — скажи что-нибудь…");
     var r=new SR(), got="", done=false;
     r.lang=$("lang").value; r.interimResults=false; r.continuous=false;
     r.onresult=function(ev){ got=ev.results[0][0].transcript; };
@@ -311,7 +441,7 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
   $("cancel").addEventListener("click",function(){dlg.close()});
   $("save").addEventListener("click",function(){
     cfg={url:$("url").value.trim()||DEFAULTS.url,key:$("key").value.trim(),repo:$("repo").value.trim(),
-         lang:$("lang").value,loop:$("loop").checked};
+         lang:$("lang").value,loop:$("loop").checked,stt:$("stt").value,dkey:$("dkey").value.trim()};
     store(); dlg.close();
   });
   if(window.speechSynthesis) speechSynthesis.getVoices();
