@@ -64,6 +64,9 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
 .actions .primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .diag{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.5;white-space:pre-wrap;margin-top:10px;color:var(--muted)}
 .diag:empty{display:none}
+.typeform{display:flex;gap:8px;width:100%;max-width:520px}
+.typeform input{flex:1}
+.typeform button{width:52px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:18px;font-weight:700}
 </style>
 </head>
 <body>
@@ -77,6 +80,10 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
 <footer>
   <div id="status" aria-live="polite"></div>
   <button id="mic">Говорить</button>
+  <form id="typeform" class="typeform" autocomplete="off">
+    <input type="text" id="typebox" placeholder="Или напиши задачу текстом" autocapitalize="sentences">
+    <button type="submit" aria-label="Отправить">→</button>
+  </form>
 </footer>
 
 <dialog id="dlg">
@@ -125,7 +132,7 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
 
 <script>
 (function(){
-  var DEFAULTS = {url:"https://app.all-hands.dev",key:"",repo:"",lang:"ru-RU",loop:false,stt:"browser",dkey:""};
+  var DEFAULTS = {url:"https://app.all-hands.dev",key:"",repo:"",lang:"ru-RU",loop:false,stt:"auto",dkey:""};
   var cfg = load();
   var $ = function(id){return document.getElementById(id)};
   var log=$("log"), mic=$("mic"), statusEl=$("status"), dlg=$("dlg");
@@ -203,7 +210,14 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     rec.onend=function(){
       if(state!=="listening") return;
       var t=finalText.trim();
-      if(!t){ if(liveEl){liveEl.remove();liveEl=null;} setState("idle","Ничего не услышал. Нажми и повтори."); return; }
+      if(!t){
+        if(liveEl){liveEl.remove();liveEl=null;}
+        if(cfg.dkey && cfg.stt==="auto"){ setState("idle",""); startRecording(); return; }
+        setState("idle", cfg.dkey
+          ? "Ничего не услышал. Нажми и повтори."
+          : "Ничего не услышал. Если так каждый раз — впиши ключ DashScope в настройках и выбери режим «Авто».");
+        return;
+      }
       if(liveEl){ liveEl.classList.remove("live"); liveEl=null; }
       send(t);
     };
@@ -296,7 +310,7 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     speechSynthesis.cancel(); speechSynthesis.speak(u);
   }
 
-  var mediaRec=null, recChunks=[], recTimer=null, micStream=null;
+  var mediaRec=null, recChunks=[], recTimer=null, recTick=null, micStream=null;
 
   function pickMime(){
     if(!window.MediaRecorder) return "";
@@ -324,7 +338,12 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
         transcribeAndSend(blob);
       };
       mediaRec.start();
+      var startedAt=Date.now();
       setState("recording","Записываю. Нажми «Стоп», когда закончишь.");
+      recTick=setInterval(function(){
+        if(state!=="recording"){ clearInterval(recTick); return; }
+        setState("recording","Записываю "+Math.round((Date.now()-startedAt)/1000)+" с. Нажми «Стоп», когда закончишь.");
+      },1000);
       recTimer=setTimeout(function(){ if(state==="recording") stopRecording(); },60000);
     }).catch(function(e){
       error("Нет доступа к микрофону: "+((e&&e.name)||e));
@@ -333,7 +352,7 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
   }
 
   function stopRecording(){
-    clearTimeout(recTimer);
+    clearTimeout(recTimer); clearInterval(recTick);
     if(mediaRec && mediaRec.state!=="inactive") mediaRec.stop();
   }
 
@@ -383,6 +402,17 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     else if(state==="listening"){ rec&&rec.stop(); }
     else if(state==="recording"){ stopRecording(); }
     else if(state==="speaking"){ speechSynthesis.cancel(); setState("idle",""); }
+  });
+
+  $("typeform").addEventListener("submit",function(e){
+    e.preventDefault();
+    var box=$("typebox"), t=box.value.trim();
+    if(!t) return;
+    if(!cfg.key){ openSettings(); error("Сначала впиши API-ключ OpenHands в настройках."); return; }
+    box.value="";
+    window.speechSynthesis && speechSynthesis.cancel();
+    add("me",t);
+    send(t);
   });
 
   function openSettings(){
