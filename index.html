@@ -119,6 +119,28 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
   <input type="password" id="dkey" autocomplete="off">
   <small>Нужен только для DashScope. Ключ с dashscope.console.aliyun.com, хранится в этом браузере.</small>
 
+  <label for="tts">Голос ответа</label>
+  <select id="tts">
+    <option value="browser">Голос телефона (бесплатно)</option>
+    <option value="eleven">ElevenLabs — мой голос</option>
+  </select>
+  <small>ElevenLabs на бесплатном тарифе даёт клонирование голоса по образцу и около 10 минут озвучки в месяц.</small>
+
+  <div id="elevenbox">
+    <label for="ekey">Ключ ElevenLabs</label>
+    <input type="password" id="ekey" autocomplete="off">
+    <small>elevenlabs.io → профиль → API Keys. Хранится в этом браузере.</small>
+
+    <label for="evoice">Голос (ID)</label>
+    <input type="text" id="evoice" placeholder="создастся из образца" autocapitalize="off">
+
+    <div class="actions" style="margin-top:12px">
+      <button type="button" id="mksample">Записать образец</button>
+      <button type="button" id="mkvoice">Создать голос</button>
+    </div>
+    <div id="voiceinfo" class="diag"></div>
+  </div>
+
   <div class="row"><input type="checkbox" id="loop"><label for="loop" style="margin:0;font-weight:400">После ответа сразу слушать снова</label></div>
 
   <div class="actions">
@@ -132,7 +154,7 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
 
 <script>
 (function(){
-  var DEFAULTS = {url:"https://app.all-hands.dev",key:"",repo:"",lang:"ru-RU",loop:false,stt:"auto",dkey:""};
+  var DEFAULTS = {url:"https://app.all-hands.dev",key:"",repo:"",lang:"ru-RU",loop:false,stt:"auto",dkey:"",tts:"browser",ekey:"",evoice:""};
   var cfg = load();
   var $ = function(id){return document.getElementById(id)};
   var log=$("log"), mic=$("mic"), statusEl=$("status"), dlg=$("dlg");
@@ -298,10 +320,20 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     }
   }
 
+  var ttsAudio=null;
+
+  function plainText(text){
+    return text.replace(/```[\s\S]*?```/g," (блок кода пропущен) ").replace(/[*_#`>]/g,"").replace(/https?:\/\/\S+/g," ссылка ");
+  }
+
   function speak(text){
+    if(cfg.tts==="eleven" && cfg.ekey && cfg.evoice){ elevenSpeak(text); return; }
+    browserSpeak(text);
+  }
+
+  function browserSpeak(text){
     if(!window.speechSynthesis){ setState("idle",""); return; }
-    var clean=text.replace(/```[\s\S]*?```/g," (блок кода пропущен) ").replace(/[*_#`>]/g,"").replace(/https?:\/\/\S+/g," ссылка ");
-    var u=new SpeechSynthesisUtterance(clean.slice(0,3000));
+    var u=new SpeechSynthesisUtterance(plainText(text).slice(0,3000));
     u.lang=cfg.lang;
     var v=speechSynthesis.getVoices().filter(function(x){return x.lang&&x.lang.toLowerCase().indexOf(cfg.lang.slice(0,2).toLowerCase())===0})[0];
     if(v) u.voice=v;
@@ -309,6 +341,88 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     u.onerror=function(){ setState("idle",""); };
     setState("speaking","Читаю ответ. Нажми, чтобы остановить");
     speechSynthesis.cancel(); speechSynthesis.speak(u);
+  }
+
+  async function elevenSpeak(text){
+    var clean=plainText(text).slice(0,2500);
+    setState("speaking","Готовлю голос. Нажми, чтобы остановить");
+    try{
+      var res=await fetch("https://api.elevenlabs.io/v1/text-to-speech/"+encodeURIComponent(cfg.evoice)+"?output_format=mp3_44100_128",{
+        method:"POST",
+        headers:{"xi-api-key":cfg.ekey,"Content-Type":"application/json"},
+        body:JSON.stringify({text:clean,model_id:"eleven_multilingual_v2"})
+      });
+      if(!res.ok){
+        var raw=await res.text();
+        throw new Error("ElevenLabs ответил "+res.status+(raw?": "+raw.slice(0,160):""));
+      }
+      var blob=await res.blob(), url=URL.createObjectURL(blob);
+      if(!ttsAudio) ttsAudio=new Audio();
+      ttsAudio.src=url;
+      ttsAudio.onended=function(){ URL.revokeObjectURL(url); if(state==="speaking"){ setState("idle",""); if(cfg.loop) startListening(); } };
+      ttsAudio.onerror=function(){ URL.revokeObjectURL(url); error("Озвучку не удалось проиграть."); setState("idle",""); };
+      setState("speaking","Читаю ответ. Нажми, чтобы остановить");
+      await ttsAudio.play();
+    }catch(e){
+      error("Озвучка ElevenLabs: "+((e&&e.message)||e)+". Читаю голосом телефона.");
+      browserSpeak(text);
+    }
+  }
+
+  var sampleRec=null, sampleChunks=[], sampleBlob=null, sampleTimer=null;
+
+  function voiceInfo(line){ var d=$("voiceinfo"); d.textContent += (d.textContent?"\n":"")+line; }
+
+  function recordSample(){
+    var btn=$("mksample");
+    if(sampleRec && sampleRec.state!=="inactive"){
+      clearInterval(sampleTimer); sampleRec.stop(); btn.textContent="Записать образец"; return;
+    }
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){ voiceInfo("Браузер не даёт доступ к микрофону."); return; }
+    var mime=pickMime();
+    if(!mime){ voiceInfo("Браузер не умеет записывать звук."); return; }
+    navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
+      sampleChunks=[];
+      sampleRec=new MediaRecorder(stream,{mimeType:mime});
+      sampleRec.ondataavailable=function(e){ if(e.data && e.data.size) sampleChunks.push(e.data); };
+      sampleRec.onstop=function(){
+        stream.getTracks().forEach(function(t){t.stop()});
+        sampleBlob=new Blob(sampleChunks,{type:mime.split(";")[0]});
+        voiceInfo("Образец записан: "+Math.round(sampleBlob.size/1024)+" КБ. Теперь нажми «Создать голос».");
+      };
+      sampleRec.start();
+      btn.textContent="Стоп, хватит";
+      voiceInfo("Говори ровно минуту обычным голосом, без пауз длиннее пары секунд.");
+      var started=Date.now();
+      sampleTimer=setInterval(function(){
+        if(!sampleRec || sampleRec.state==="inactive"){ clearInterval(sampleTimer); return; }
+        var s=Math.round((Date.now()-started)/1000);
+        voiceInfo("Записано "+s+" с из 60");
+        if(s>=60) recordSample();
+      },1000);
+    }).catch(function(e){ voiceInfo("Микрофон: отказ ("+((e&&e.name)||e)+")"); });
+  }
+
+  async function createVoice(){
+    if(!cfg.ekey && $("ekey").value.trim()) cfg.ekey=$("ekey").value.trim();
+    if(!cfg.ekey){ voiceInfo("Сначала впиши ключ ElevenLabs."); return; }
+    if(!sampleBlob){ voiceInfo("Сначала запиши образец голоса."); return; }
+    voiceInfo("Отправляю образец в ElevenLabs…");
+    try{
+      var fd=new FormData();
+      fd.append("name","Голос "+new Date().toISOString().slice(0,10));
+      fd.append("files",sampleBlob,"sample."+(sampleBlob.type.indexOf("mp4")>=0?"m4a":"webm"));
+      var res=await fetch("https://api.elevenlabs.io/v1/voices/add",{method:"POST",headers:{"xi-api-key":cfg.ekey},body:fd});
+      var raw=await res.text();
+      if(!res.ok) throw new Error("ElevenLabs ответил "+res.status+(raw?": "+raw.slice(0,200):""));
+      var d=JSON.parse(raw);
+      if(!d.voice_id) throw new Error("Сервис не вернул voice_id.");
+      cfg.evoice=d.voice_id; store();
+      $("evoice").value=d.voice_id;
+      voiceInfo("Голос создан: "+d.voice_id+". Сохрани настройки и выбери «ElevenLabs — мой голос».");
+    }catch(e){
+      voiceInfo("Не получилось: "+((e&&e.message)||e));
+    }
   }
 
   var mediaRec=null, recChunks=[], recTimer=null, recTick=null, micStream=null;
@@ -402,7 +516,10 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     if(state==="idle") startListening();
     else if(state==="listening"){ rec&&rec.stop(); }
     else if(state==="recording"){ stopRecording(); }
-    else if(state==="speaking"){ speechSynthesis.cancel(); setState("idle",""); }
+    else if(state==="speaking"){
+      if(ttsAudio){ try{ttsAudio.pause();}catch(e){} }
+      speechSynthesis.cancel(); setState("idle","");
+    }
   });
 
   $("typeform").addEventListener("submit",function(e){
@@ -420,6 +537,8 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     $("url").value=cfg.url; $("key").value=cfg.key; $("repo").value=cfg.repo;
     $("lang").value=cfg.lang; $("loop").checked=cfg.loop;
     $("stt").value=cfg.stt; $("dkey").value=cfg.dkey;
+    $("tts").value=cfg.tts; $("ekey").value=cfg.ekey; $("evoice").value=cfg.evoice;
+    $("elevenbox").style.display = cfg.tts==="eleven" ? "" : "none";
     if(!dlg.open) dlg.showModal();
   }
   function diag(line){ var d=$("diag"); d.textContent += (d.textContent?"\n":"")+line; }
@@ -468,11 +587,15 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     try{ r.start(); }catch(e){ diag("Распознавание: не запустилось ("+(e.message||e)+")"); }
   }
   $("check").addEventListener("click",checkMic);
+  $("mksample").addEventListener("click",recordSample);
+  $("mkvoice").addEventListener("click",createVoice);
+  $("tts").addEventListener("change",function(){ $("elevenbox").style.display = this.value==="eleven" ? "" : "none"; });
   $("gear").addEventListener("click",openSettings);
   $("cancel").addEventListener("click",function(){dlg.close()});
   $("save").addEventListener("click",function(){
     cfg={url:$("url").value.trim()||DEFAULTS.url,key:$("key").value.trim(),repo:$("repo").value.trim(),
-         lang:$("lang").value,loop:$("loop").checked,stt:$("stt").value,dkey:$("dkey").value.trim()};
+         lang:$("lang").value,loop:$("loop").checked,stt:$("stt").value,dkey:$("dkey").value.trim(),
+         tts:$("tts").value,ekey:$("ekey").value.trim(),evoice:$("evoice").value.trim()};
     store(); dlg.close();
   });
   if(window.speechSynthesis) speechSynthesis.getVoices();
