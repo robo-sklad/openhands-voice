@@ -137,7 +137,7 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
   var $ = function(id){return document.getElementById(id)};
   var log=$("log"), mic=$("mic"), statusEl=$("status"), dlg=$("dlg");
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  var rec=null, state="idle", finalText="", liveEl=null;
+  var rec=null, state="idle", finalText="", liveEl=null, failed=false;
 
   function load(){
     try{ var s=JSON.parse(localStorage.getItem("ohv")||"{}"); return Object.assign({},DEFAULTS,s); }
@@ -187,7 +187,7 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     window.speechSynthesis && speechSynthesis.cancel();
     if(cfg.stt==="dashscope" || (cfg.stt==="auto" && !SR)){ startRecording(); return; }
     rec = new SR(); rec.lang=cfg.lang; rec.interimResults=true; rec.continuous=false;
-    finalText=""; liveEl=null;
+    finalText=""; liveEl=null; failed=false;
     rec.onstart=function(){ setState("listening","Говори, я слушаю"); };
     rec.onresult=function(ev){
       var interim="";
@@ -199,9 +199,10 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
       if(shown){ if(!liveEl) liveEl=add("me live",shown); else liveEl.textContent=shown; log.scrollTop=log.scrollHeight; }
     };
     rec.onerror=function(ev){
+      if(failed) return; failed=true;
       if(liveEl){ liveEl.remove(); liveEl=null; }
-      if(cfg.stt==="auto" && cfg.dkey && (ev.error==="network" || ev.error==="service-not-allowed")){
-        error("Встроенное распознавание не ответило, записываю голос и отправляю в DashScope.");
+      if(cfg.stt==="auto" && cfg.dkey && ev.error!=="not-allowed" && ev.error!=="aborted"){
+        error("Браузер не расслышал ("+ev.error+"). Записываю голос и отправляю в DashScope.");
         startRecording(); return;
       }
       if(ev.error!=="aborted" && ev.error!=="no-speech") error("Не получилось: "+errText(ev.error)+" ("+ev.error+")");
