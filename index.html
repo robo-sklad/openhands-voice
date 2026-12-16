@@ -62,6 +62,8 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
 .actions{display:flex;gap:8px;margin-top:18px}
 .actions button{flex:1;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:15px;font-weight:600}
 .actions .primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.diag{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.5;white-space:pre-wrap;margin-top:10px;color:var(--muted)}
+.diag:empty{display:none}
 </style>
 </head>
 <body>
@@ -101,9 +103,12 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
   <div class="row"><input type="checkbox" id="loop"><label for="loop" style="margin:0;font-weight:400">После ответа сразу слушать снова</label></div>
 
   <div class="actions">
+    <button id="check">Проверить</button>
     <button id="cancel">Закрыть</button>
     <button id="save" class="primary">Сохранить</button>
   </div>
+  <div id="diag" class="diag"></div>
+  <small>Версия 2. Если приложение не слышит — нажми «Проверить» и покажи, что написано выше.</small>
 </dialog>
 
 <script>
@@ -137,7 +142,18 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     log.appendChild(d); log.scrollTop=log.scrollHeight;
   }
 
-  if(!SR){ error("Этот браузер не умеет распознавать речь. Открой страницу в Chrome (Android) или Safari (iPhone)."); mic.disabled=true; }
+  var ERRS={
+    network:"браузер не достучался до сервиса распознавания речи. Чаще всего это сеть, VPN или блокировка сервиса — попробуй мобильный интернет, выключи VPN или открой в другом браузере.",
+    "not-allowed":"нет доступа к микрофону. Разреши микрофон для этого сайта в настройках браузера.",
+    "service-not-allowed":"браузер запретил распознавание речи на этой странице.",
+    "audio-capture":"браузер не видит микрофон. Проверь, что он не занят другим приложением.",
+    aborted:"распознавание прервано.",
+    "language-not-supported":"этот язык не поддерживается распознаванием в браузере.",
+    "phrases-not-supported":"браузер не поддерживает настройку распознавания."
+  };
+  function errText(code){ return ERRS[code] || ("ошибка распознавания: "+code); }
+
+  if(!SR){ error("Этот браузер не умеет распознавать речь. Открой страницу в Chrome (Android) или Safari (iPhone). Если ссылка открылась внутри мессенджера — нажми «Открыть в браузере»."); mic.disabled=true; }
 
   function startListening(){
     if(!cfg.key){ openSettings(); error("Сначала впиши API-ключ OpenHands в настройках."); return; }
@@ -155,8 +171,7 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
       if(shown){ if(!liveEl) liveEl=add("me live",shown); else liveEl.textContent=shown; log.scrollTop=log.scrollHeight; }
     };
     rec.onerror=function(ev){
-      if(ev.error==="not-allowed"||ev.error==="service-not-allowed") error("Нет доступа к микрофону. Разреши его в настройках браузера (нужен HTTPS).");
-      else if(ev.error!=="no-speech"&&ev.error!=="aborted") error("Ошибка распознавания: "+ev.error);
+      if(ev.error!=="aborted" && ev.error!=="no-speech") error("Не получилось: "+errText(ev.error)+" ("+ev.error+")");
       if(liveEl){ liveEl.remove(); liveEl=null; }
       setState("idle","");
     };
@@ -164,7 +179,7 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
       if(state!=="listening") return;
       var t=finalText.trim();
       if(!t){ if(liveEl){liveEl.remove();liveEl=null;} setState("idle","Ничего не услышал. Нажми и повтори."); return; }
-      liveEl.classList.remove("live"); liveEl=null;
+      if(liveEl){ liveEl.classList.remove("live"); liveEl=null; }
       send(t);
     };
     try{ rec.start(); }catch(e){ setState("idle",""); }
@@ -267,6 +282,31 @@ textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px
     $("lang").value=cfg.lang; $("loop").checked=cfg.loop;
     if(!dlg.open) dlg.showModal();
   }
+  function diag(line){ var d=$("diag"); d.textContent += (d.textContent?"\n":"")+line; }
+
+  function checkMic(){
+    var d=$("diag"); d.textContent="";
+    diag("Адрес: "+location.host);
+    diag("HTTPS: "+(window.isSecureContext?"да":"нет"));
+    diag("Распознавание речи: "+(SR?"есть":"нет"));
+    diag("Озвучка: "+(window.speechSynthesis?"есть":"нет"));
+    var md=navigator.mediaDevices;
+    if(!md||!md.getUserMedia) diag("Микрофон: браузер не даёт доступ");
+    else md.getUserMedia({audio:true}).then(function(s){
+      s.getTracks().forEach(function(t){t.stop()});
+      diag("Микрофон: доступен");
+    }).catch(function(e){ diag("Микрофон: отказ ("+(e&&e.name||e)+")"); });
+
+    if(!SR){ diag("Распознавание: в этом браузере недоступно"); return; }
+    diag("Слушаю 4 секунды — скажи что-нибудь…");
+    var r=new SR(), got="", done=false;
+    r.lang=$("lang").value; r.interimResults=false; r.continuous=false;
+    r.onresult=function(ev){ got=ev.results[0][0].transcript; };
+    r.onerror=function(ev){ if(ev.error!=="no-speech") diag("Распознавание: "+ev.error+" — "+errText(ev.error)); };
+    r.onend=function(){ if(done) return; done=true; diag("Распознавание: "+(got?"услышал «"+got+"»":"ничего не услышал")); };
+    try{ r.start(); }catch(e){ diag("Распознавание: не запустилось ("+(e.message||e)+")"); }
+  }
+  $("check").addEventListener("click",checkMic);
   $("gear").addEventListener("click",openSettings);
   $("cancel").addEventListener("click",function(){dlg.close()});
   $("save").addEventListener("click",function(){
