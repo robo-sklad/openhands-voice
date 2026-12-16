@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Голос для OpenHands</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#10222E">
+<style>
+:root{
+  --bg:#E9EEF1; --ink:#10222E; --muted:#5D6F7B; --card:#FFFFFF; --line:#CBD6DD;
+  --me:#10222E; --me-ink:#F4F7F9; --accent:#F2C230; --accent-ink:#10222E; --danger:#C2412D;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0C1820; --ink:#E6EDF1; --muted:#8FA2AF; --card:#14262F; --line:#243A46;
+    --me:#E6EDF1; --me-ink:#10222E; --accent:#F2C230; --accent-ink:#10222E; --danger:#E5705C;
+    color-scheme: dark;
+  }
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  background:var(--bg); color:var(--ink);
+  font-family:"Avenir Next","Segoe UI",system-ui,-apple-system,sans-serif;
+  display:flex; flex-direction:column;
+  padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);
+}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line)}
+header h1{font-size:17px;margin:0;font-weight:700;letter-spacing:.01em}
+#gear{background:none;border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:8px 12px;font-size:14px}
+#log{flex:1;overflow-y:auto;padding:16px 18px;display:flex;flex-direction:column;gap:10px}
+.empty{margin:auto;max-width:280px;text-align:center;color:var(--muted);line-height:1.5}
+.msg{max-width:86%;padding:10px 14px;border-radius:16px;line-height:1.45;font-size:16px;white-space:pre-wrap;word-wrap:break-word}
+.me{align-self:flex-end;background:var(--me);color:var(--me-ink);border-bottom-right-radius:4px}
+.bot{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:4px}
+.err{align-self:center;color:var(--danger);font-size:14px;text-align:center}
+.live{opacity:.6}
+footer{padding:12px 18px 18px;display:flex;flex-direction:column;align-items:center;gap:10px;border-top:1px solid var(--line)}
+#status{min-height:20px;font-size:14px;color:var(--muted)}
+#mic{
+  width:92px;height:92px;border-radius:50%;border:0;background:var(--accent);color:var(--accent-ink);
+  font-size:15px;font-weight:700;cursor:pointer;position:relative;
+}
+#mic:focus-visible,#gear:focus-visible,button:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+#mic.listening{animation:pulse 1.2s ease-out infinite}
+#mic.busy{opacity:.55}
+#mic.speaking{background:var(--ink);color:var(--bg)}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(242,194,48,.65)}100%{box-shadow:0 0 0 28px rgba(242,194,48,0)}}
+@media (prefers-reduced-motion: reduce){#mic.listening{animation:none;outline:4px solid var(--ink)}}
+dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);width:min(92vw,440px);padding:18px}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog h2{margin:0 0 12px;font-size:18px}
+label{display:block;font-size:14px;margin:12px 0 4px;font-weight:600}
+small{display:block;color:var(--muted);font-size:12.5px;margin-top:3px;line-height:1.4}
+input[type=text],input[type=password],select,textarea{
+  width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit;font-size:15px
+}
+textarea{min-height:64px;font-family:ui-monospace,Menlo,monospace;font-size:13px}
+.row{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:15px}
+.actions{display:flex;gap:8px;margin-top:18px}
+.actions button{flex:1;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:15px;font-weight:600}
+.actions .primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Голос для OpenHands</h1>
+  <button id="gear" aria-label="Настройки">Настройки</button>
+</header>
+
+<div id="log"><div class="empty" id="empty">Нажми на кнопку, скажи задачу. Ответ будет озвучен вслух.</div></div>
+
+<footer>
+  <div id="status" aria-live="polite"></div>
+  <button id="mic">Говорить</button>
+</footer>
+
+<dialog id="dlg">
+  <h2>Настройки</h2>
+
+  <label for="url">Адрес OpenHands Cloud</label>
+  <input type="text" id="url" placeholder="https://app.all-hands.dev" inputmode="url" autocapitalize="off">
+  <small>Если вход у тебя идёт через app.openhands.dev, впиши его.</small>
+
+  <label for="key">API-ключ</label>
+  <input type="password" id="key" autocomplete="off">
+  <small>Создаётся в OpenHands Cloud: Settings → API Keys.</small>
+
+  <label for="repo">Репозиторий (необязательно)</label>
+  <input type="text" id="repo" placeholder="имя/репозиторий" autocapitalize="off">
+
+<label for="lang">Язык речи</label>
+  <select id="lang">
+    <option value="ru-RU">Русский</option>
+    <option value="en-US">English</option>
+    <option value="uk-UA">Українська</option>
+  </select>
+
+  <div class="row"><input type="checkbox" id="loop"><label for="loop" style="margin:0;font-weight:400">После ответа сразу слушать снова</label></div>
+
+  <div class="actions">
+    <button id="cancel">Закрыть</button>
+    <button id="save" class="primary">Сохранить</button>
+  </div>
+</dialog>
+
+<script>
+(function(){
+  var DEFAULTS = {url:"https://app.all-hands.dev",key:"",repo:"",lang:"ru-RU",loop:false};
+  var cfg = load();
+  var $ = function(id){return document.getElementById(id)};
+  var log=$("log"), mic=$("mic"), statusEl=$("status"), dlg=$("dlg");
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var rec=null, state="idle", finalText="", liveEl=null;
+
+  function load(){
+    try{ var s=JSON.parse(localStorage.getItem("ohv")||"{}"); return Object.assign({},DEFAULTS,s); }
+    catch(e){ return Object.assign({},DEFAULTS); }
+  }
+  function store(){ try{ localStorage.setItem("ohv",JSON.stringify(cfg)); }catch(e){} }
+
+  function setState(s,text){
+    state=s; mic.className = s==="listening"?"listening":s==="busy"?"busy":s==="speaking"?"speaking":"";
+    mic.textContent = s==="listening"?"Слушаю":s==="busy"?"Жду…":s==="speaking"?"Стоп":"Говорить";
+    statusEl.textContent = text||"";
+  }
+  function add(cls,text){
+    var e=$("empty"); if(e) e.remove();
+    var d=document.createElement("div"); d.className="msg "+cls; d.textContent=text;
+    log.appendChild(d); log.scrollTop=log.scrollHeight; return d;
+  }
+  function error(text){
+    var e=$("empty"); if(e) e.remove();
+    var d=document.createElement("div"); d.className="err"; d.textContent=text;
+    log.appendChild(d); log.scrollTop=log.scrollHeight;
+  }
+
+  if(!SR){ error("Этот браузер не умеет распознавать речь. Открой страницу в Chrome (Android) или Safari (iPhone)."); mic.disabled=true; }
+
+  function startListening(){
+    if(!cfg.key){ openSettings(); error("Сначала впиши API-ключ OpenHands в настройках."); return; }
+    window.speechSynthesis && speechSynthesis.cancel();
+    rec = new SR(); rec.lang=cfg.lang; rec.interimResults=true; rec.continuous=false;
+    finalText=""; liveEl=null;
+    rec.onstart=function(){ setState("listening","Говори, я слушаю"); };
+    rec.onresult=function(ev){
+      var interim="";
+      for(var i=ev.resultIndex;i<ev.results.length;i++){
+        var r=ev.results[i];
+        if(r.isFinal) finalText+=r[0].transcript; else interim+=r[0].transcript;
+      }
+      var shown=(finalText+interim).trim();
+      if(shown){ if(!liveEl) liveEl=add("me live",shown); else liveEl.textContent=shown; log.scrollTop=log.scrollHeight; }
+    };
+    rec.onerror=function(ev){
+      if(ev.error==="not-allowed"||ev.error==="service-not-allowed") error("Нет доступа к микрофону. Разреши его в настройках браузера (нужен HTTPS).");
+      else if(ev.error!=="no-speech"&&ev.error!=="aborted") error("Ошибка распознавания: "+ev.error);
+      if(liveEl){ liveEl.remove(); liveEl=null; }
+      setState("idle","");
+    };
+    rec.onend=function(){
+      if(state!=="listening") return;
+      var t=finalText.trim();
+      if(!t){ if(liveEl){liveEl.remove();liveEl=null;} setState("idle","Ничего не услышал. Нажми и повтори."); return; }
+      liveEl.classList.remove("live"); liveEl=null;
+      send(t);
+    };
+    try{ rec.start(); }catch(e){ setState("idle",""); }
+  }
+
+  function texts(o){
+    var out=[];
+    (function w(x){
+      if(!x) return;
+      if(typeof x==="string") return;
+      if(Array.isArray(x)){ x.forEach(w); return; }
+      if(typeof x==="object"){
+        if(typeof x.text==="string") out.push(x.text);
+        Object.keys(x).forEach(function(k){ if(k!=="text") w(x[k]); });
+      }
+    })(o);
+    return out.join("\n").trim();
+  }
+  function sleep(ms){ return new Promise(function(r){setTimeout(r,ms)}); }
+  function base(){ return cfg.url.replace(/\/+$/,""); }
+  function hdr(){ return {"Authorization":"Bearer "+cfg.key,"Content-Type":"application/json"}; }
+  async function api(path,opt){
+    var res=await fetch(base()+path,Object.assign({headers:hdr()},opt||{}));
+    var raw=await res.text();
+    if(!res.ok) throw new Error("OpenHands ответил "+res.status+(raw?": "+raw.slice(0,160):""));
+    return raw?JSON.parse(raw):{};
+  }
+  function lastAnswer(items){
+    // items приходят от новых к старым
+    for(var i=0;i<items.length;i++){
+      var e=items[i];
+      if(e.kind==="ActionEvent" && e.tool_name==="finish"){
+        var m=e.action&&(e.action.message||texts(e.action)); if(m) return m;
+      }
+      if(e.kind==="MessageEvent" && e.source!=="user"){
+        var t=texts(e.llm_message||e.message||e); if(t) return t;
+      }
+    }
+    return "";
+  }
+
+  async function send(text){
+    try{
+      setState("busy","Запускаю агента…");
+      var payload={initial_message:{content:[{type:"text",text:text}]}};
+      if(cfg.repo) payload.selected_repository=cfg.repo;
+      var task=await api("/api/v1/app-conversations",{method:"POST",body:JSON.stringify(payload)});
+      var convId=task.app_conversation_id, t0=Date.now();
+      while(!convId){
+        if(Date.now()-t0>180000) throw new Error("Агент слишком долго запускается.");
+        await sleep(2500);
+        var st=await api("/api/v1/app-conversations/start-tasks?ids="+encodeURIComponent(task.id));
+        var row=Array.isArray(st)?st[0]:st;
+        if(row&&row.status==="ERROR") throw new Error("Не удалось запустить агента.");
+        if(row&&row.app_conversation_id) convId=row.app_conversation_id;
+      }
+      setState("busy","Агент работает…");
+      var answer="", t1=Date.now();
+      while(true){
+        if(Date.now()-t1>600000) throw new Error("Агент работает больше 10 минут. Загляни в OpenHands.");
+        await sleep(4000);
+        var c=await api("/api/v1/app-conversations?ids="+encodeURIComponent(convId));
+        var rec0=Array.isArray(c)?c[0]:c;
+        var ex=rec0&&rec0.execution_status;
+        var ev=await api("/api/v1/conversation/"+encodeURIComponent(convId)+"/events/search?limit=100&sort_order=TIMESTAMP_DESC");
+        answer=lastAnswer(ev.items||[]);
+        if(answer && ex && String(ex).toLowerCase()!=="running") break;
+        if(ex && /error|stuck/i.test(String(ex))) throw new Error("Агент остановился с ошибкой ("+ex+").");
+      }
+      add("bot",answer);
+      speak(answer);
+    }catch(e){
+      var m=String(e.message||e);
+      if(/Failed to fetch|NetworkError|Load failed/i.test(m)) m="Браузер не смог связаться с OpenHands. Проверь адрес и ключ. Если они верны, сервер не разрешает запросы с этой страницы (CORS), нужен небольшой прокси.";
+      error(m); setState("idle","");
+    }
+  }
+
+  function speak(text){
+    if(!window.speechSynthesis){ setState("idle",""); return; }
+    var clean=text.replace(/```[\s\S]*?```/g," (блок кода пропущен) ").replace(/[*_#`>]/g,"").replace(/https?:\/\/\S+/g," ссылка ");
+    var u=new SpeechSynthesisUtterance(clean.slice(0,3000));
+    u.lang=cfg.lang;
+    var v=speechSynthesis.getVoices().filter(function(x){return x.lang&&x.lang.toLowerCase().indexOf(cfg.lang.slice(0,2).toLowerCase())===0})[0];
+    if(v) u.voice=v;
+    u.onend=function(){ if(state==="speaking"){ setState("idle",""); if(cfg.loop) startListening(); } };
+    u.onerror=function(){ setState("idle",""); };
+    setState("speaking","Читаю ответ. Нажми, чтобы остановить");
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  }
+
+  mic.addEventListener("click",function(){
+    if(state==="idle") startListening();
+    else if(state==="listening"){ rec&&rec.stop(); }
+    else if(state==="speaking"){ speechSynthesis.cancel(); setState("idle",""); }
+  });
+
+  function openSettings(){
+    $("url").value=cfg.url; $("key").value=cfg.key; $("repo").value=cfg.repo;
+    $("lang").value=cfg.lang; $("loop").checked=cfg.loop;
+    if(!dlg.open) dlg.showModal();
+  }
+  $("gear").addEventListener("click",openSettings);
+  $("cancel").addEventListener("click",function(){dlg.close()});
+  $("save").addEventListener("click",function(){
+    cfg={url:$("url").value.trim()||DEFAULTS.url,key:$("key").value.trim(),repo:$("repo").value.trim(),
+         lang:$("lang").value,loop:$("loop").checked};
+    store(); dlg.close();
+  });
+  if(window.speechSynthesis) speechSynthesis.getVoices();
+})();
+</script>
+</body>
+</html>
